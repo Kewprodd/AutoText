@@ -25,7 +25,15 @@ jobs:
 
       - name: Build packages
         shell: pwsh
-        run: ./scripts/package.ps1 -Abi arm64-v8a
+        run: |
+          ./scripts/package.ps1 -Abi arm64-v8a *>&1 | Tee-Object build.log
+          if (-not (Test-Path build-arm64-v8a/*.levipack)) { exit 1 }
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          msg=$( (grep -iE -A4 'error|FAILED' build.log || tail -n 40 build.log) | head -c 3500 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+          echo "::error::$msg"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
