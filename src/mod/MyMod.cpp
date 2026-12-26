@@ -8,6 +8,7 @@
 #include <string>
 #include <thread>
 
+#include <pl/Input.hpp>
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
 
@@ -16,13 +17,23 @@ namespace {
 
 constexpr const char *kModule = "autotext";
 constexpr const char *kButton = "autotext.send";
-constexpr const char *kDefaultKey = "52"; // Android KEYCODE_X
+constexpr const char *kDefaultKey = "X";
 
 std::mutex gMutex;
 std::string gCommand = "/help";
 std::string gKey     = kDefaultKey;
 std::filesystem::path gSettings;
 std::atomic<unsigned> gToast{0};
+std::atomic<bool> gEnabled{true};
+
+// Android key code of a letter (KEYCODE_A = 29), or 0 if the value is not a letter.
+int keyCodeOf(const std::string &key) {
+    if (key.size() != 1) return 0;
+    const char c = key[0];
+    if (c >= 'a' && c <= 'z') return 29 + (c - 'a');
+    if (c >= 'A' && c <= 'Z') return 29 + (c - 'A');
+    return 0;
+}
 
 void loadSettings() {
     std::ifstream in(gSettings);
@@ -89,6 +100,21 @@ bool ClangeMeMod::load() {
 
 bool ClangeMeMod::enable() {
     auto &self = getSelf();
+    gEnabled = true;
+
+    // Key callbacks cannot be removed in this SDK version, so register only once.
+    static std::once_flag once;
+    std::call_once(once, [] {
+        pl::input::registerKeyCallback([](const pl::input::KeyEvent &event) {
+            if (!gEnabled || event.keyCode == 0) return false;
+            {
+                std::lock_guard lock(gMutex);
+                if (event.keyCode != keyCodeOf(gKey)) return false;
+            }
+            if (event.isKeyDown) trigger("bind");
+            return true;
+        });
+    });
 
     const bool moduleOk =
         pl::modmenu::ModuleBuilder(kModule, "AutoText")
@@ -96,16 +122,14 @@ bool ClangeMeMod::enable() {
             .modId(self.getId())
             .defaultEnabled(true)
             .config("command", "Command", pl::modmenu::ConfigType::Text, gCommand)
-            .config("key", "Bind", pl::modmenu::ConfigType::Keybind, gKey)
+            .config("key", "Bind (one letter)", pl::modmenu::ConfigType::Text, gKey)
             .onConfigChanged([](std::string_view, std::string_view key, std::string_view value) {
                 std::lock_guard lock(gMutex);
                 if (key == "command") gCommand = value;
                 if (key == "key") gKey = value;
                 saveSettings();
             })
-            .onKeybind([](std::string_view, std::string_view, bool isDown) {
-                if (isDown) trigger("bind");
-            })
+            .onToggle([](std::string_view, bool enabled) { gEnabled = enabled; })
             .registerModule();
 
     const bool buttonOk =
@@ -124,6 +148,7 @@ bool ClangeMeMod::enable() {
 }
 
 bool ClangeMeMod::disable() {
+    gEnabled = false;
     pl::modmenu::unregisterButton(kButton);
     pl::modmenu::unregisterModule(kModule);
     return true;
